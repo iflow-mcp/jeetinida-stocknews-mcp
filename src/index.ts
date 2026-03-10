@@ -1,131 +1,70 @@
+#!/usr/bin/env node
 // src/index.ts
 import 'dotenv/config';
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { registerTools } from "./tools/tools.js";
 import express, { Request, Response } from "express";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { getServer } from "./serverFactory.js";
-import {
-  JSONRPCError,
-  InitializeRequestSchema,
-} from "@modelcontextprotocol/sdk/types.js";
-import { randomUUID } from 'crypto';
+import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
 
-const SESSION_ID_HEADER_NAME = "mcp-session-id";
+const server = new McpServer({ name: "weather-stock", version: "1.0.0" });
+registerTools(server);
 
-const app = express();
-app.use(express.json());
+// Check if running in stdio mode
+const mode = process.env.MODE || 'stdio';
 
-// to support multiple simultaneous connections we have a lookup object from
-// sessionId to transport
-const transports: {[sessionId: string]: StreamableHTTPServerTransport} = {}
+if (mode === 'stdio') {
+  // stdio mode
+  const transport = new StdioServerTransport();
+  server.connect(transport).catch(console.error);
+} else {
+  // HTTP/SSE mode (original code)
+  const app = express();
+  app.use(express.json());
 
-// POST /mcp → new server + transport each call
-app.post('/mcp', async (req: Request, res: Response) => {
-  try {
-    const server = getServer();
-    let transport: StreamableHTTPServerTransport;
+  const transports: {[sessionId: string]: SSEServerTransport} = {}
 
-    /// check if sessionId is provided in the request body
-    const sessionId = req.headers[SESSION_ID_HEADER_NAME] as string || undefined;
-
-    if (sessionId && transports[sessionId]) {
-      // if transport already exists, reuse it
-      console.log(`Reusing transport for sessionId: ${sessionId}`);
-      transport = transports[sessionId];
-      await transport.handleRequest(req, res, req.body);
-      return;
-    }
-
-    console.log(`SessionId: ${sessionId}`);
-    console.log("is initialize request:", isInitializeRequest(req.body));
-
-    if (!sessionId && isInitializeRequest(req.body)) {
-      const transport = new StreamableHTTPServerTransport({
-        sessionIdGenerator: () => randomUUID(),
-      });
-
-
-      await server.connect(transport);
-      await transport.handleRequest(req, res, req.body);
-
-      console.log(
-        `Created new transport for sessionId: ${transport.sessionId}`,
-      );
-      // session ID will only be available (if in not Stateless-Mode)
-      // after handling the first request
-      const sessionId = transport.sessionId;
-      console.log(`SessionId after handling request: ${sessionId}`);
-      if (sessionId) {
-        transports[sessionId] = transport;
-      }
+  app.post('/mcp', async (req: Request, res: Response) => {
+    try {
+      const sessionId = req.headers['mcp-session-id'] as string;
       
-      return;
-    }
+      if (sessionId && transports[sessionId]) {
+        const transport = transports[sessionId];
+        await transport.handlePostMessage(req, res, req.body);
+        return;
+      }
 
-    res
-        .status(400)
-        .json(
-          createErrorResponse("Bad Request: invalid session ID or method.")
-        );
-      return;
-
-  } catch (err) {
-    console.error('MCP error:', err);
-    if (!res.headersSent) {
-      res.status(500).json({
+      res.status(400).json({
         jsonrpc: '2.0',
-        error: { code: -32603, message: 'Internal server error' },
+        error: { code: -32000, message: 'Bad Request: invalid session ID.' },
         id: null,
       });
+    } catch (err) {
+      console.error('MCP error:', err);
+      if (!res.headersSent) {
+        res.status(500).json({
+          jsonrpc: '2.0',
+          error: { code: -32603, message: 'Internal server error' },
+          id: null,
+        });
+      }
     }
-  }
-});
+  });
 
+  app.get('/sse', async (req: Request, res: Response) => {
+    const transport = new SSEServerTransport('/mcp', res);
+    transports[transport.sessionId] = transport;
+    await server.connect(transport);
+  });
 
-// 405 for other verbs on /mcp
-(['get', 'delete', 'put'] as const).forEach((method) =>
-  app[method]('/mcp', (_req, res) => {
-    res.status(405).json({
+  app.get('/.well-known/mcp/health', (_req, res) => {
+    res.status(200).json({
       jsonrpc: '2.0',
-      error: { code: -32601, message: 'Method not found' },
+      result: { status: 'ok' },
       id: null,
     });
-  }
-  ),
-);
-
-// Health & manifest routes (SDK provides helpers, but simple static OK is fine)
-app.get('/.well-known/mcp/health', (_req, res) => {
-  res.status(200).json({
-    jsonrpc: '2.0',
-    result: { status: 'ok' },
-    id: null,
   });
-});
 
-const PORT = process.env.PORT ? Number(process.env.PORT) : 3333;
-app.listen(PORT, () =>
-  console.log(`🚀 MCP SSE server listening on :${PORT}`),
-);
-
-
-function createErrorResponse(message: string): JSONRPCError {
-  return {
-    jsonrpc: "2.0",
-    error: {
-      code: -32000,
-      message: message,
-    },
-    id: randomUUID(),
-  };
-}
-
-function isInitializeRequest(body: any): boolean {
-  const isInitial = (data: any) => {
-    const result = InitializeRequestSchema.safeParse(data);
-    return result.success;
-  };
-  if (Array.isArray(body)) {
-    return body.some((request) => isInitial(request));
-  }
-  return isInitial(body);
+  const PORT = process.env.PORT ? Number(process.env.PORT) : 3333;
+  app.listen(PORT, () => console.log(`🚀 MCP server listening on :${PORT}`));
 }

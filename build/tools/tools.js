@@ -10,7 +10,9 @@ import { SMA, EMA, RSI, MACD, BollingerBands } from "../functions/technicalIndic
 const NWS_API_BASE = "https://api.weather.gov";
 const USER_AGENT = "weather-app/1.0";
 const NEWS_API_KEY = process.env.NEWS_API_KEY ?? "";
-const newsapi = new NewsAPI(NEWS_API_KEY);
+const newsapi = NEWS_API_KEY ? new NewsAPI(NEWS_API_KEY) : null;
+// @ts-ignore - Ignore type errors for yahoo-finance2
+const yf = yahooFinance;
 /* -------------------------------------------------------------------------- */
 /* Helper utilities                                                           */
 /* -------------------------------------------------------------------------- */
@@ -44,7 +46,7 @@ export function registerTools(server) {
     /* ───── Stock: current price ─────────────────────────────────────────── */
     server.tool("get-stock-price", "Fetch the current price for a ticker", { symbol: z.string().describe("Ticker, e.g. AAPL") }, async ({ symbol }) => {
         try {
-            const quote = await yahooFinance.quote(symbol);
+            const quote = await yf.quote(symbol);
             return { content: [{ type: "text", text: `💹 ${symbol}: $${quote?.regularMarketPrice}` }] };
         }
         catch (err) {
@@ -60,10 +62,10 @@ export function registerTools(server) {
         interval: z.enum(["1d", "1wk", "1mo"]),
     }, async ({ symbol, startDate, endDate, interval }) => {
         try {
-            const rows = await yahooFinance.historical(symbol, { period1: startDate, period2: endDate, interval });
+            const rows = await yf.historical(symbol, { period1: startDate, period2: endDate, interval });
             if (!rows.length)
                 return { content: [{ type: "text", text: `🚫 No data for ${symbol} in that range.` }] };
-            const txt = rows.map(r => `📅 ${r.date}: close $${r.close}`).join("\n");
+            const txt = rows.map((r) => `📅 ${r.date}: close $${r.close}`).join("\n");
             return { content: [{ type: "text", text: `📊 Historical for ${symbol}:\n\n${txt}` }] };
         }
         catch {
@@ -76,6 +78,9 @@ export function registerTools(server) {
         startDate: z.string(),
         endDate: z.string(),
     }, async ({ stockName, startDate, endDate }) => {
+        if (!newsapi) {
+            return { content: [{ type: "text", text: "🚫 NEWS_API_KEY is not configured. Please set NEWS_API_KEY environment variable to use this feature." }] };
+        }
         try {
             const news = await newsapi.v2.everything({
                 q: stockName,
@@ -105,7 +110,7 @@ export function registerTools(server) {
     }, async ({ symbol, indicator, period, startDate, endDate }) => {
         try {
             // Fetch historical data
-            const historicalData = await yahooFinance.historical(symbol, {
+            const historicalData = await yf.historical(symbol, {
                 period1: startDate,
                 period2: endDate,
                 interval: "1d"
@@ -114,10 +119,10 @@ export function registerTools(server) {
                 return { content: [{ type: "text", text: `🚫 No historical data available for ${symbol} in the specified range.` }] };
             }
             // Extract closing prices
-            const closingPrices = historicalData.map(day => day.close);
-            const dates = historicalData.map(day => typeof day.date === 'object' ? day.date.toISOString().split('T')[0] : day.date);
+            const closingPrices = historicalData.map((day) => day.close);
+            const dates = historicalData.map((day) => typeof day.date === 'object' ? day.date.toISOString().split('T')[0] : day.date);
             // OHLC data for indicators that need it
-            const ohlcData = historicalData.map(day => ({
+            const ohlcData = historicalData.map((day) => ({
                 open: day.open,
                 high: day.high,
                 low: day.low,
@@ -135,7 +140,7 @@ export function registerTools(server) {
                         sma: smaValues[i]
                     }));
                     indicatorValues = smaResults;
-                    result = `📈 SMA(${period}) for ${symbol}:\n\n${smaResults.slice(-10).map(day => `📅 ${day.date}: SMA = $${day.sma.toFixed(2)}`).join('\n')}`;
+                    result = `📈 SMA(${period}) for ${symbol}:\n\n${smaResults.slice(-10).map((day) => `📅 ${day.date}: SMA = $${day.sma.toFixed(2)}`).join('\n')}`;
                     break;
                 }
                 case "ema": {
@@ -146,7 +151,7 @@ export function registerTools(server) {
                         ema: emaValues[i]
                     }));
                     indicatorValues = emaResults;
-                    result = `📉 EMA(${period}) for ${symbol}:\n\n${emaResults.slice(-10).map(day => `📅 ${day.date}: EMA = $${day.ema.toFixed(2)}`).join('\n')}`;
+                    result = `📉 EMA(${period}) for ${symbol}:\n\n${emaResults.slice(-10).map((day) => `📅 ${day.date}: EMA = $${day.ema.toFixed(2)}`).join('\n')}`;
                     break;
                 }
                 case "rsi": {
@@ -157,7 +162,7 @@ export function registerTools(server) {
                         rsi: rsiValues[i]
                     }));
                     indicatorValues = rsiResults;
-                    result = `🔍 RSI(${period}) for ${symbol}:\n\n${rsiResults.slice(-10).map(day => {
+                    result = `🔍 RSI(${period}) for ${symbol}:\n\n${rsiResults.slice(-10).map((day) => {
                         let rsiLevel = "";
                         if (day.rsi > 70)
                             rsiLevel = "⚠️ Potentially Overbought";
@@ -181,7 +186,7 @@ export function registerTools(server) {
                         histogram: macdValues.histogram[i]
                     }));
                     indicatorValues = macdResults;
-                    result = `📊 MACD(${fastPeriod},${slowPeriod},${signalPeriod}) for ${symbol}:\n\n${macdResults.slice(-10).map(day => {
+                    result = `📊 MACD(${fastPeriod},${slowPeriod},${signalPeriod}) for ${symbol}:\n\n${macdResults.slice(-10).map((day) => {
                         let signal = "";
                         if (day.histogram > 0 && day.histogram > macdResults[macdResults.indexOf(day) - 1]?.histogram)
                             signal = "📈 Bullish";
@@ -203,7 +208,7 @@ export function registerTools(server) {
                         price: closingPrices[period - 1 + i]
                     }));
                     indicatorValues = bbandsResults;
-                    result = `🎯 Bollinger Bands(${period}, ${standardDeviation}σ) for ${symbol}:\n\n${bbandsResults.slice(-10).map(day => {
+                    result = `🎯 Bollinger Bands(${period}, ${standardDeviation}σ) for ${symbol}:\n\n${bbandsResults.slice(-10).map((day) => {
                         let position = "";
                         if (day.price > day.upper)
                             position = "⚠️ Above Upper Band";
@@ -234,7 +239,7 @@ export function registerTools(server) {
     }, async ({ symbol, startDate, endDate }) => {
         try {
             // Fetch historical data
-            const historicalData = await yahooFinance.historical(symbol, {
+            const historicalData = await yf.historical(symbol, {
                 period1: startDate,
                 period2: endDate,
                 interval: "1d"
@@ -243,7 +248,7 @@ export function registerTools(server) {
                 return { content: [{ type: "text", text: `🚫 No historical data available for ${symbol} in the specified range.` }] };
             }
             // Extract price data
-            const closingPrices = historicalData.map(day => day.close);
+            const closingPrices = historicalData.map((day) => day.close);
             const latestPrice = closingPrices[closingPrices.length - 1];
             const previousPrice = closingPrices[closingPrices.length - 2];
             // Calculate various indicators
@@ -338,7 +343,7 @@ export function registerTools(server) {
             const significantSupport = supportLevels.length > 0 ?
                 supportLevels.slice(-Math.min(2, supportLevels.length)) : [];
             // Volume Analysis
-            const volumes = historicalData.map(day => day.volume);
+            const volumes = historicalData.map((day) => day.volume);
             const avgVolume = volumes.slice(-10).reduce((sum, vol) => sum + vol, 0) / 10;
             const latestVolume = volumes[volumes.length - 1];
             if (latestVolume > avgVolume * 1.5) {
@@ -392,9 +397,4 @@ export function registerTools(server) {
             return { content: [{ type: "text", text: `🚫 Failed to generate technical analysis for ${symbol}.` }] };
         }
     });
-}
-function indicatorSwitch(indicator, closes, dates, period, symbol) {
-    // Insert your long switch/case from earlier (SMA, EMA, RSI, MACD, Bollinger)
-    // and return the final formatted string.
-    return `🚧 ${indicator} not yet implemented for ${symbol}`;
 }
